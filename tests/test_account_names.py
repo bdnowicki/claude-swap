@@ -232,8 +232,9 @@ class TestListShowsTheName:
         accounts["2"]["displayName"] = "Second"
         self._list(sample_sequence_data)
         out = capsys.readouterr().out
-        assert "  1: Main · dev (test@example.com) [personal] (active)" in out
-        assert "  2: Second (account2@example.com) [personal]" in out
+        # ui.orgTag defaults to "auto": no tag while every email is distinct.
+        assert "  1: Main · dev (test@example.com) (active)" in out
+        assert "  2: Second (account2@example.com)" in out
 
     def test_json_carries_display_name_only_when_set(
         self, temp_home, mock_claude_config, sample_sequence_data
