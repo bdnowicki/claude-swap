@@ -9110,7 +9110,10 @@ class TestFormatUsageLines:
 
         # The wall clock, not a fixed epoch: a window whose reset is already
         # behind the real clock is shown as passed, with no figure to pace.
-        now = time.time()
+        # Whole seconds, because the control's week is exactly one day old,
+        # the edge of pace.SUPPRESS_AFTER_RESET_S: a fractional clock rounds
+        # through isoformat's microseconds to either side of it.
+        now = float(int(time.time()))
         resets_at = (
             datetime.fromtimestamp(now, tz=timezone.utc) + timedelta(days=6)
         ).isoformat()
