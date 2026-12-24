@@ -19,6 +19,7 @@ from claude_swap.exceptions import (
     SwitchError,
     ValidationError,
 )
+from claude_swap.graph_mail import Mailbox
 from claude_swap.switcher import ClaudeAccountSwitcher
 
 REQUIRE_CODE_INPUT = signin.require_code_input
@@ -178,7 +179,8 @@ def test_the_email_hint_is_passed_to_the_sign_in(temp_home: Path):
     run = _login(s, _sign_in(*B), email="b@example.com", sso=True)
 
     run.assert_called_once_with(
-        s.backup_dir, email="b@example.com", sso=True, open_browser=False
+        s.backup_dir, email="b@example.com", sso=True, open_browser=False,
+        private=False, read_mail=False,
     )
 
 
@@ -193,7 +195,10 @@ def test_the_link_is_left_to_the_person_unless_the_browser_is_asked_for(
     assert "private window" in capsys.readouterr().out.split("Added")[0]
 
     run = _login(s, _sign_in(*C), open_browser=True)
-    run.assert_called_once_with(s.backup_dir, email=None, sso=False, open_browser=True)
+    run.assert_called_once_with(
+        s.backup_dir, email=None, sso=False, open_browser=True,
+        private=False, read_mail=False,
+    )
     assert "Open the link below" not in capsys.readouterr().out
 
 
@@ -211,6 +216,60 @@ def test_a_sign_in_with_nowhere_to_paste_the_code_is_refused_before_it_starts(
     run.assert_not_called()
     assert capsys.readouterr().out == ""
     assert list(s._get_sequence_data()["accounts"]) == ["1"]
+
+
+@pytest.fixture
+def private_browser(monkeypatch):
+    monkeypatch.setattr(
+        "claude_swap.private_window.find_browser",
+        lambda: ("chrome.exe", "--incognito"),
+    )
+
+
+@pytest.mark.parametrize(
+    "kwargs, connected, read_mail",
+    [
+        ({"email": "b@example.com"}, True, True),
+        ({"email": "b@example.com"}, False, False),
+        # No address to watch for, and SSO sends no mail.
+        ({}, True, False),
+        ({"email": "b@example.com", "sso": True}, True, False),
+    ],
+    ids=["mailbox", "not-connected", "no-address", "sso"],
+)
+def test_a_private_sign_in_needs_no_code_and_reads_the_mail_when_it_can(
+    temp_home: Path, null_input, private_browser, capsys, monkeypatch, kwargs, connected, read_mail
+):
+    s = _switcher(temp_home)
+    monkeypatch.setattr(
+        "claude_swap.graph_mail.connected",
+        lambda root: Mailbox("app", "tenant", "inbox@example.com") if connected else None,
+    )
+
+    run = _login(s, _sign_in(*B), private=True, **kwargs)
+
+    assert run.call_args.kwargs["private"] is True
+    assert run.call_args.kwargs["read_mail"] is read_mail
+    out = capsys.readouterr().out
+    assert "paste the code" not in out
+    assert ("the inbox of inbox@example.com" in out) is read_mail
+
+
+def test_a_private_sign_in_without_a_browser_stops_before_it_starts(
+    temp_home: Path, monkeypatch, capsys
+):
+    s = _switcher(temp_home)
+
+    def none_found():
+        raise SignInError("none was found")
+
+    monkeypatch.setattr("claude_swap.private_window.find_browser", none_found)
+    with patch("claude_swap.signin.run") as run:
+        with pytest.raises(SignInError, match="none was found"):
+            s.login_account("1", private=True)
+
+    run.assert_not_called()
+    assert capsys.readouterr().out == ""
 
 
 def test_with_the_browser_no_code_is_needed(temp_home: Path, null_input):
@@ -293,7 +352,8 @@ def test_naming_the_account_replaces_even_a_healthy_login(temp_home: Path):
     assert s._read_account_credentials("2", "b@example.com") == _creds("new")
     # The stored address is what gets pre-filled on the sign-in page.
     run.assert_called_once_with(
-        s.backup_dir, email="b@example.com", sso=False, open_browser=False
+        s.backup_dir, email="b@example.com", sso=False, open_browser=False,
+        private=False, read_mail=False,
     )
 
 

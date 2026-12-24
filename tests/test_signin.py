@@ -4,6 +4,7 @@
 leaves behind what a real sign-in leaves: an `oauthAccount` in the scratch
 `.claude.json` and a credential in the scratch store.
 """
+import contextlib
 import errno
 import io
 import json
@@ -162,6 +163,59 @@ def test_asking_for_the_browser_leaves_the_callers_opener_in_charge(
     _run(monkeypatch, backup, claude, open_browser=True)
 
     assert claude.env.get("BROWSER") == callers_browser
+
+
+def test_a_private_sign_in_opens_links_through_cswap(monkeypatch, backup):
+    monkeypatch.setenv("BROWSER", "/opt/bin/my-browser")
+    claude = FakeClaude()
+
+    _run(monkeypatch, backup, claude, private=True)
+
+    assert claude.env["BROWSER"] == signin.private_window.browser_command()
+
+
+@pytest.mark.parametrize(
+    "kwargs, watched",
+    [
+        ({"private": True, "read_mail": True, "email": "b@example.com"}, True),
+        ({"private": True, "read_mail": True}, False),
+        ({"private": True, "email": "b@example.com"}, False),
+        ({"read_mail": True, "email": "b@example.com"}, False),
+    ],
+    ids=["all", "no-address", "no-mailbox", "not-private"],
+)
+def test_the_mailbox_is_watched_only_while_a_private_sign_in_runs(
+    monkeypatch, backup, kwargs, watched
+):
+    events = []
+
+    @contextlib.contextmanager
+    def watching(backup_dir, email, open_link):
+        events.append(("start", backup_dir, email))
+        open_link("https://claude.ai/magic-link#t")
+        yield
+        events.append("stop")
+
+    monkeypatch.setattr(signin.signin_mail, "opening_mailed_links", watching)
+    monkeypatch.setattr(
+        signin.signin_page, "open_mailed_link", lambda *args: events.append(args)
+    )
+    claude = FakeClaude()
+
+    def run(*args, **kw):
+        events.append("claude")
+        return claude(*args, **kw)
+
+    assert _run(monkeypatch, backup, run, **kwargs).email == "b@example.com"
+
+    if watched:
+        assert events == [
+            ("start", backup, "b@example.com"),
+            ("https://claude.ai/magic-link#t", "b@example.com"),
+            "claude", "stop",
+        ]
+    else:
+        assert events == ["claude"]
 
 
 def test_a_failed_sign_in_is_an_error_and_leaves_nothing_behind(monkeypatch, backup):
