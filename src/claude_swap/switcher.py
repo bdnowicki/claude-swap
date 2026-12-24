@@ -5337,6 +5337,7 @@ class ClaudeAccountSwitcher:
         sso: bool = False,
         alias: str | None = None,
         open_browser: bool = False,
+        private: bool = False,
     ) -> None:
         """Sign in to an account through Claude Code and store the login.
 
@@ -5369,8 +5370,8 @@ class ClaudeAccountSwitcher:
         The ownership check runs before the locks are taken; under them
         there is only local I/O.
 
-        Without ``open_browser`` the sign-in finishes only when the code is
-        pasted on standard input. Input that cannot carry it is refused
+        Without ``open_browser`` or ``private`` the sign-in finishes only when
+        the code is pasted on standard input. Input that cannot carry it is refused
         before anything is printed (``signin.require_code_input``).
 
         Args:
@@ -5381,8 +5382,11 @@ class ClaudeAccountSwitcher:
             open_browser: Let Claude Code open the link in the default
                 browser, which signs in the account that browser already
                 holds. Without it the person opens the printed link.
+            private: Open the link in a private browser window. With a
+                mailbox connected (``graph_mail``), the link claude.ai mails
+                is opened there too and the access approved (``signin_page``).
         """
-        from claude_swap import signin
+        from claude_swap import graph_mail, private_window, signin
 
         self._refuse_session_shell()
         self._setup_directories()
@@ -5425,7 +5429,29 @@ class ClaudeAccountSwitcher:
         elif email is not None and not self._validate_email(email):
             raise ValidationError(f"Invalid email format: {email}")
 
-        if not open_browser:
+        mailbox = None
+        if private:
+            private_window.find_browser()
+            if hint and not sso:
+                mailbox = graph_mail.connected(self.backup_dir)
+            print(
+                f"Opening a private window to sign in as "
+                f"{hint or 'the account to add'}: choose Continue with email "
+                "there."
+            )
+            print(dimmed(
+                "The rest happens by itself: the link is taken from the inbox "
+                f"of {mailbox.account}, its code entered, the access approved "
+                "and the window closed. Leave it alone meanwhile."
+                if mailbox
+                else "Then open the link from the mail in that same window, "
+                "copy the code it shows into the first tab and choose Authorize."
+            ))
+            print(dimmed(
+                "Close other private windows first: one signed in to claude.ai "
+                "uses that account without asking."
+            ))
+        elif not open_browser:
             signin.require_code_input()
             wanted = hint if target is not None else "the account to add"
             print(
@@ -5437,7 +5463,8 @@ class ClaudeAccountSwitcher:
                 "without asking. Use a private window for a different one."
             ))
         result = signin.run(
-            self.backup_dir, email=hint, sso=sso, open_browser=open_browser
+            self.backup_dir, email=hint, sso=sso, open_browser=open_browser,
+            private=private, read_mail=mailbox is not None,
         )
         if result is None:
             print(dimmed("Sign-in cancelled. Nothing was changed."))

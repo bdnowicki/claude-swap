@@ -216,6 +216,8 @@ If an account's login expires or its refresh token dies (auto-switch quarantines
 cswap login 2
 ```
 
+On Windows, `cswap login 2 --private` opens the sign-in in a private window, and with your Outlook mailbox connected (`cswap mail connect`) it finishes everything after **Continue with email** (see [Signing in](docs/login.md)).
+
 This replaces the stored login without creating a duplicate, whether or not it is the account you are using. You can also replace its stored credentials from a known-good export: a plain `cswap import backup.cswap` replaces dead-token slots on its own (a stale export can carry an already-superseded token).
 
 ### Other commands

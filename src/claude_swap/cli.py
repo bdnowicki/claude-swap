@@ -765,6 +765,83 @@ def _unclaimed_command(argv: list[str]) -> None:
         sys.exit(130)
 
 
+def _mail_command(argv: list[str]) -> None:
+    """Handle `cswap mail [connect|disconnect]`.
+
+    Connects the Outlook mailbox `cswap login --private` takes the sign-in
+    link from. With no action, says which one is connected. The Microsoft
+    sign-in is in ``graph_mail.py``.
+    """
+    from claude_swap import graph_mail
+
+    parser = argparse.ArgumentParser(
+        prog=f"{_prog_name()} mail",
+        description=(
+            "[Windows] Connect the Outlook mailbox that 'login --private' "
+            "takes the sign-in link from. cswap reads it through Microsoft "
+            "Graph as you, with read-only access. With no action, shows which "
+            "mailbox is connected."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  cswap mail connect --client-id ID --tenant ID  # sign in to Microsoft
+  cswap mail connect                             # again, with the same app
+  cswap mail                                     # which mailbox is connected
+  cswap mail disconnect                          # forget it
+
+How to register the app the ids belong to: docs/login.md
+        """,
+    )
+    parser.add_argument("--debug", action="store_true", help="Enable debug logging")
+    sub = parser.add_subparsers(dest="action", metavar="{connect,disconnect}")
+    p_connect = sub.add_parser("connect", help="Sign in to Microsoft and keep the access")
+    p_connect.add_argument(
+        "--client-id", metavar="ID",
+        help="Application (client) ID of the app registration (default: the one used last)",
+    )
+    p_connect.add_argument(
+        "--tenant", metavar="ID",
+        help="Directory (tenant) ID or domain, for an app of one organisation only "
+        f"(default: the one used last, else {graph_mail.DEFAULT_TENANT})",
+    )
+    sub.add_parser("disconnect", help="Delete the stored access")
+    args = parser.parse_args(argv)
+
+    try:
+        switcher = ClaudeAccountSwitcher(debug=args.debug)
+        _guard_root(switcher)
+        root = switcher.backup_dir
+        mailbox = graph_mail.connected(root)
+        if args.action == "connect":
+            client_id = args.client_id or (mailbox and mailbox.client_id)
+            if not client_id:
+                p_connect.error("--client-id is needed the first time")
+            tenant = args.tenant or (
+                mailbox.tenant
+                if mailbox and mailbox.client_id == client_id
+                else graph_mail.DEFAULT_TENANT
+            )
+            switcher._setup_directories()
+            mailbox = graph_mail.connect(root, client_id, tenant)
+            print(f"{accent('Connected')} {mailbox.account}")
+        elif args.action == "disconnect":
+            if graph_mail.disconnect(root):
+                print(f"{accent('Disconnected')} the mailbox; its stored access is deleted.")
+            else:
+                print(dimmed("No mailbox is connected"))
+        elif mailbox:
+            print(f"{mailbox.account}  {dimmed(f'(app {mailbox.client_id})')}")
+        else:
+            print(dimmed("No mailbox is connected"))
+    except (ClaudeSwitchError, OSError) as e:
+        error(f"Error: {e}")
+        sys.exit(1)
+    except KeyboardInterrupt:
+        print(f"\n{dimmed('Operation cancelled')}")
+        sys.exit(130)
+
+
 def _desktop_command(argv: list[str]) -> None:
     """Handle `cswap desktop [NUM|EMAIL] [--delete]`.
 
@@ -2127,6 +2204,9 @@ def main() -> None:
     if argv and argv[0] == "desktop":
         _desktop_command(argv[1:])
         return
+    if argv and argv[0] == "mail":
+        _mail_command(argv[1:])
+        return
     if argv and argv[0] == "alias":
         _alias_command(argv[1:])
         return
@@ -2171,6 +2251,7 @@ Commands:
   %(prog)s add                        add the account Claude Code is signed in as
   %(prog)s login                      sign in to another account and add it; the active one stays
   %(prog)s login <num|email>          sign in again as a stored account
+  %(prog)s mail connect               let login --private read the sign-in mail (Windows)
   %(prog)s add-token [TOKEN|-]        register a setup-token or API key
   %(prog)s remove <num|email>         remove an account
   %(prog)s disable <num|email>        hold an account out of auto-rotation
@@ -2223,6 +2304,7 @@ Aliases: ls=list  rm=remove  update=upgrade""",
   %(prog)s add --slot 3                      # add to a specific slot
   %(prog)s login --email me@example.com      # pre-fill the address on the sign-in page
   %(prog)s login 2 --browser                 # the default browser already holds account 2
+  %(prog)s login 2 --private                 # sign in in a private window, no code to paste
   %(prog)s add-token sk-ant-oat01-... --email me@example.com
   %(prog)s run 2 -- --resume                 # forward args after '--' to claude
   %(prog)s auto --once                       # single auto-switch tick (cron-friendly)
@@ -2313,6 +2395,15 @@ The original flag spellings (%(prog)s --switch, %(prog)s --list, ...) keep worki
             "Let Claude Code open the sign-in in your default browser, which "
             "signs in the account that browser already holds, instead of "
             "printing a link to open yourself (use with 'login')"
+        ),
+    )
+    parser.add_argument(
+        "--private",
+        action="store_true",
+        help=(
+            "Open the sign-in in a private browser window; no code to paste. "
+            "With a mailbox connected ('mail connect'), everything after "
+            "Continue with email happens by itself (use with 'login'; Windows only)"
         ),
     )
     parser.add_argument(
@@ -2603,6 +2694,12 @@ The original flag spellings (%(prog)s --switch, %(prog)s --list, ...) keep worki
     if args.browser and args.login is None:
         parser.error("--browser can only be used with 'login'")
 
+    if args.private and args.login is None:
+        parser.error("--private can only be used with 'login'")
+
+    if args.private and args.browser:
+        parser.error("--private and --browser cannot be combined")
+
     if args.account is not None and not args.export:
         parser.error("--account can only be used with 'export'")
 
@@ -2694,6 +2791,7 @@ The original flag spellings (%(prog)s --switch, %(prog)s --list, ...) keep worki
                 sso=args.sso,
                 alias=args.alias,
                 open_browser=args.browser,
+                private=args.private,
             )
         elif args.remove_account:
             switcher.remove_account(args.remove_account, assume_yes=args.yes)

@@ -15,6 +15,7 @@ import pytest
 from claude_swap import __version__
 from claude_swap import cli
 from claude_swap.credentials import ActiveCredentials
+from claude_swap.exceptions import SignInError
 from claude_swap.printer import warning
 from claude_swap.settings import set_setting
 from claude_swap.switcher import ClaudeAccountSwitcher
@@ -1305,23 +1306,37 @@ class TestCLICommands:
             (
                 ["login"],
                 (None,),
-                {"email": None, "sso": False, "alias": None, "open_browser": False},
+                {
+                    "email": None, "sso": False, "alias": None,
+                    "open_browser": False, "private": False,
+                },
             ),
             (
                 ["login", "2", "--sso", "--browser"],
                 ("2",),
-                {"email": None, "sso": True, "alias": None, "open_browser": True},
+                {
+                    "email": None, "sso": True, "alias": None,
+                    "open_browser": True, "private": False,
+                },
+            ),
+            (
+                ["login", "2", "--private"],
+                ("2",),
+                {
+                    "email": None, "sso": False, "alias": None,
+                    "open_browser": False, "private": True,
+                },
             ),
             (
                 ["login", "--email", "b@example.com", "--alias", "work"],
                 (None,),
                 {
                     "email": "b@example.com", "sso": False, "alias": "work",
-                    "open_browser": False,
+                    "open_browser": False, "private": False,
                 },
             ),
         ],
-        ids=["bare", "account", "email-and-alias"],
+        ids=["bare", "account", "private", "email-and-alias"],
     )
     def test_login_dispatches_to_switcher(
         self, temp_home: Path, argv, expected_args, expected_kwargs
@@ -2074,6 +2089,82 @@ class TestUnclaimedCommand:
              patch.object(sys, "argv", ["claude-swap", "unclaimed", "--purge", "x"]):
             cli.main()
         fn.assert_called_once_with(["--purge", "x"])
+
+
+class TestMailCommand:
+    """`cswap mail`: which mailbox is connected, and with which app. The
+    Microsoft sign-in is a fake."""
+
+    @pytest.fixture(autouse=True)
+    def _setup(self, temp_home, monkeypatch):
+        from claude_swap import graph_mail
+
+        self.stored = None
+        self.asked = []
+
+        def connect(root, client_id, tenant):
+            assert root.is_dir()
+            self.asked.append((client_id, tenant))
+            self.stored = graph_mail.Mailbox(client_id, tenant, "me@x.com")
+            return self.stored
+
+        monkeypatch.setattr(graph_mail, "connect", connect)
+        monkeypatch.setattr(graph_mail, "connected", lambda root: self.stored)
+
+    def test_the_first_connect_needs_an_app(self, capsys):
+        with pytest.raises(SystemExit) as e:
+            cli._mail_command(["connect"])
+        assert e.value.code == 2
+        assert "--client-id is needed" in capsys.readouterr().err
+        assert self.asked == []
+
+    def test_connect_uses_the_last_app_again(self, capsys):
+        with patch.object(sys, "argv", [
+            "cswap", "mail", "connect", "--client-id", "app", "--tenant", "x.com",
+        ]):
+            cli.main()
+        assert "Connected me@x.com" in capsys.readouterr().out
+
+        cli._mail_command(["connect"])
+        cli._mail_command(["connect", "--client-id", "other"])
+
+        # Another app does not take over the tenant of the last one.
+        assert self.asked == [("app", "x.com"), ("app", "x.com"), ("other", "common")]
+
+    def test_status_names_the_mailbox(self, capsys):
+        cli._mail_command([])
+        assert "No mailbox is connected" in capsys.readouterr().out
+        cli._mail_command(["connect", "--client-id", "app"])
+        capsys.readouterr()
+        cli._mail_command([])
+        out = capsys.readouterr().out
+        assert "me@x.com" in out and "app" in out
+
+    def test_disconnect_deletes_the_stored_access(self, capsys):
+        from claude_swap import graph_mail
+        from claude_swap.paths import get_backup_root
+
+        path = get_backup_root() / graph_mail.MAILBOX_FILENAME
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}")
+        cli._mail_command(["disconnect"])
+        assert not path.exists()
+        assert "Disconnected" in capsys.readouterr().out
+        cli._mail_command(["disconnect"])
+        assert "No mailbox is connected" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("failure", [SignInError("declined"), OSError("offline")])
+    def test_a_failure_is_an_error_message(self, monkeypatch, capsys, failure):
+        from claude_swap import graph_mail
+
+        def connect(*args):
+            raise failure
+
+        monkeypatch.setattr(graph_mail, "connect", connect)
+        with pytest.raises(SystemExit) as e:
+            cli._mail_command(["connect", "--client-id", "app"])
+        assert e.value.code == 1
+        assert str(failure) in "".join(capsys.readouterr())
 
 
 class TestDesktopCommand:

@@ -63,6 +63,11 @@ closed, the null device or a file would therefore leave the sign-in waiting
 forever, so ``require_code_input`` refuses it before anything starts. A pipe
 is let through: a program at its other end can write the code.
 
+A private sign-in sits between the two: ``$BROWSER`` is cswap's own opener,
+which opens the link that needs no code in a private window (see
+``private_window``). ``signin_mail`` can find the link claude.ai mails, and
+``signin_page`` then finishes the sign-in in that window.
+
 One sign-in runs at a time. The scratch directory has a fixed path, which
 fixes the name of its Keychain item, so a run that died half-way is cleaned
 up by the next one. A sign-in does not start until both are gone: the
@@ -74,6 +79,7 @@ This module must not import ``switcher``.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shlex
@@ -84,7 +90,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from claude_swap import oauth
+from claude_swap import oauth, private_window, signin_mail, signin_page
 from claude_swap.exceptions import SignInError
 from claude_swap.locking import FileLock
 from claude_swap.models import Platform
@@ -126,17 +132,21 @@ def scratch_dir(backup_dir: Path) -> Path:
     return backup_dir / SCRATCH_DIR_NAME
 
 
-def sign_in_env(scratch: Path, open_browser: bool = False) -> dict[str, str]:
+def sign_in_env(
+    scratch: Path, open_browser: bool = False, private: bool = False
+) -> dict[str, str]:
     """The environment ``claude auth login`` gets for a scratch sign-in.
 
     With ``open_browser`` the caller's own ``BROWSER``, if any, is left to
-    choose what opens the link.
+    choose what opens the link. With ``private`` cswap's opener does.
     """
     dropped = set(AUTH_OVERRIDE_ENV_VARS) | set(_SIGN_IN_ENV_DROPPED)
     env = {k: v for k, v in os.environ.items() if k not in dropped}
     env["CLAUDE_CONFIG_DIR"] = str(scratch)
     env["ANTHROPIC_CONFIG_DIR"] = str(scratch / "anthropic")
-    if not open_browser:
+    if private:
+        env["BROWSER"] = private_window.browser_command()
+    elif not open_browser:
         env["BROWSER"] = "true"
     return env
 
@@ -182,11 +192,16 @@ def run(
     email: str | None = None,
     sso: bool = False,
     open_browser: bool = False,
+    private: bool = False,
+    read_mail: bool = False,
 ) -> SignIn | None:
     """Run one sign-in and return what it stored; ``None`` when cancelled.
 
-    ``open_browser`` lets Claude Code open the sign-in link itself. Without
-    it the person opens the printed link.
+    ``open_browser`` lets Claude Code open the sign-in link itself, and
+    ``private`` has it opened in a private window. Without either the person
+    opens the printed link. With ``private``, ``read_mail`` and ``email``
+    the link mailed to that address is taken from the connected mailbox and
+    opened in that window too, and the sign-in finished there.
 
     Raises:
         SignInError: Claude Code is missing, another sign-in is running, the
@@ -219,12 +234,21 @@ def run(
         # A process started with its output closed has no sys.stdout.
         if sys.stdout is not None:
             sys.stdout.flush()
+        mailed_links = (
+            signin_mail.opening_mailed_links(
+                backup_dir, email,
+                lambda link: signin_page.open_mailed_link(link, email),
+            )
+            if private and read_mail and email
+            else contextlib.nullcontext()
+        )
         try:
-            returncode = subprocess.run(
-                sign_in_command(claude_bin, email, sso),
-                env=sign_in_env(scratch, open_browser),
-                cwd=scratch,
-            ).returncode
+            with mailed_links:
+                returncode = subprocess.run(
+                    sign_in_command(claude_bin, email, sso),
+                    env=sign_in_env(scratch, open_browser, private),
+                    cwd=scratch,
+                ).returncode
         except KeyboardInterrupt:
             return None
         if returncode != 0:

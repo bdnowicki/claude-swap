@@ -24,7 +24,8 @@ It works on the same files and Keychain items Claude Code uses, and takes Claude
 - `switcher.py`: `ClaudeAccountSwitcher`. Slots, add, remove, switch, swap, move, usage collection and the token refresh gate. See the map below.
 - `autoswitch.py`: `AutoSwitchEngine`. Decides when to switch and reports through typed events; it never prints. `lines.py` holds the per-window switch lines.
 - `session.py`: `SessionManager`, behind `cswap run`. `mappings.py` maps a directory to an account.
-- `signin.py`: runs Claude Code's own sign-in in a scratch profile for `cswap login` and returns what it stored.
+- `signin.py`: runs Claude Code's own sign-in in a scratch profile for `cswap login` and returns what it stored. For `--private`, `private_window.py` opens the link in a private browser window, `signin_mail.py` finds the link claude.ai mails and `signin_page.py` finishes the sign-in in that window.
+- `graph_mail.py`: behind `cswap mail`. Signs the person in to Microsoft and reads their inbox through Microsoft Graph for `signin_mail.py`. `dpapi.py` encrypts what it stores.
 - `desktop.py`: behind `cswap desktop`. Starts a copy of the Claude Desktop app per account on a data folder of its own and finds the running ones.
 - `usage_store.py`: `UsageStore`, the per-account usage table. `poll_policy.py` holds every polling number. `snapshot_source.py` is the read path for dashboards.
 - `oauth.py`: the token, usage and profile endpoints, the header probe, and the formatting of reset times. `subscription.py` reads the plan label; `pace.py` computes the weekly pace marker.
@@ -66,6 +67,7 @@ Everything lives under the backup root (its location per platform is in the [REA
 | `settings.json` | `settings.py` | User preferences |
 | `autoswitch_state.json` | `autoswitch.py` | Cooldown and quarantined accounts |
 | `mappings.json` | `mappings.py` | Directory to account |
+| `mailbox.json` | `graph_mail.py` | The connected mailbox and its Microsoft refresh token, encrypted for the Windows user |
 | `sessions/<num>-<email>/` | `session.py` | One Claude Code profile per account |
 | `signin/` | `signin.py` | The scratch Claude Code profile of a `cswap login`, present only while one runs |
 | `desktop/<email>-<hash>/` | `desktop.py` | One Claude Desktop data folder per account, with that window's own sign-in |
@@ -137,7 +139,7 @@ Read next: the module docstring of `autoswitch.py`. The rules as users see them 
 - **Polling numbers live in `poll_policy.py` only.**
 - **Collection and the engine tick never raise.** A failure becomes a state or an event.
 - **Surfaces hold no account logic.** Dashboards read through `SnapshotSource`; the engine does not print.
-- **Import direction.** `session.py`, `signin.py`, `desktop.py` and `credentials.py` do not import `switcher.py`. `fsutil.py` imports nothing from the package. The TUI's heavy imports stay inside `tui.run`, and `usage_bars.py` imports no Textual, so the CLI can draw bars without it.
+- **Import direction.** `session.py`, `signin.py`, `private_window.py`, `signin_mail.py`, `signin_page.py`, `graph_mail.py`, `desktop.py` and `credentials.py` do not import `switcher.py`. `fsutil.py` imports nothing from the package. The TUI's heavy imports stay inside `tui.run`, and `usage_bars.py` imports no Textual, so the CLI can draw bars without it.
 - **Paths come from `paths.py`.** Do not hardcode `~/.claude`; Claude Code's own resolution has cases that differ.
 
 ## Tests
